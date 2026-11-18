@@ -115,8 +115,11 @@ func claudeUsage(_ data: Data) throws -> Usage {
     func quota(_ percent: Double?, _ timestamp: String?, minutes: Int) -> Quota? {
         guard let percent else { return nil }
         let date = timestamp.flatMap {
-            (try? Date($0, strategy: .iso8601)) ??
-                (try? Date($0, strategy: .iso8601.time(includingFractionalSeconds: true)))
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: $0) { return date }
+            formatter.formatOptions = [.withInternetDateTime]
+            return formatter.date(from: $0)
         }
         return Quota(usedPercent: percent, windowMinutes: minutes, resetsAt: date)
     }
