@@ -1,0 +1,21 @@
+name: Build AIBar
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and verify app
+        run: |
+          ./build.sh
+          plutil -lint build/AIBar.app/Contents/Info.plist
+          codesign --verify --strict build/AIBar.app
+          xcrun vtool -show-build build/AIBar.app/Contents/MacOS/AIBar | grep -Eq 'minos 14\.0$'
+      - name: Check subscription readers
+        run: |
+          xcrun swiftc UsageReaders.swift Tests/UsageReadersCheck.swift -o build/check-readers
+          build/check-readers
