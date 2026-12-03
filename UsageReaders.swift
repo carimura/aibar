@@ -28,10 +28,6 @@ struct Quota {
         default: return "\(minutes)-minute"
         }
     }
-
-    var resetTime: String? {
-        resetsAt?.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-    }
 }
 
 struct Usage {
