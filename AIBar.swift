@@ -45,7 +45,7 @@ final class Meter: ObservableObject {
                        let logo = NSImage(contentsOf: url) {
                         Image(nsImage: logo).resizable().frame(width: 20, height: 20)
                     } else {
-                        Text(provider == .codex ? "OA" : "Cl")
+                        Text(provider == .codex ? "OA" : provider == .claude ? "Cl" : "Gm")
                     }
                     Text(verbatim: self.percentage(for: provider))
                 }
@@ -112,7 +112,7 @@ struct AIBar: App {
         MenuBarExtra {
             Popup(meter: meter)
         } label: {
-            Image(nsImage: meter.menuBarImage).accessibilityLabel("OpenAI \(meter.percentage(for: .codex)), Anthropic \(meter.percentage(for: .claude)) remaining")
+            Image(nsImage: meter.menuBarImage).accessibilityLabel("OpenAI \(meter.percentage(for: .codex)), Anthropic \(meter.percentage(for: .claude)), Google \(meter.percentage(for: .gemini)) remaining")
         }.menuBarExtraStyle(.window)
     }
 }

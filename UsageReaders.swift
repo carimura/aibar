@@ -1,8 +1,15 @@
 import Foundation
 
 enum Provider: String, CaseIterable {
-    case codex, claude
-    var name: String { self == .codex ? "OpenAI" : "Anthropic" }
+    case codex, claude, gemini
+    var name: String {
+        switch self {
+        case .codex: return "OpenAI"
+        case .claude: return "Anthropic"
+        case .gemini: return "Google"
+        }
+    }
+    var command: String { self == .gemini ? "agy" : rawValue }
 }
 
 struct Quota {
@@ -108,20 +115,22 @@ private struct ClaudeLimits: Decodable {
     let limits: [Limit]?
 }
 
+private func isoDate(_ timestamp: String?) -> Date? {
+    guard let timestamp else { return nil }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: timestamp) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: timestamp)
+}
+
 func claudeUsage(_ data: Data) throws -> Usage {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
     let limits = try decoder.decode(ClaudeLimits.self, from: data)
     func quota(_ percent: Double?, _ timestamp: String?, minutes: Int) -> Quota? {
         guard let percent else { return nil }
-        let date = timestamp.flatMap {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = formatter.date(from: $0) { return date }
-            formatter.formatOptions = [.withInternetDateTime]
-            return formatter.date(from: $0)
-        }
-        return Quota(usedPercent: percent, windowMinutes: minutes, resetsAt: date)
+        return Quota(usedPercent: percent, windowMinutes: minutes, resetsAt: isoDate(timestamp))
     }
     func window(_ value: ClaudeLimits.Window?, minutes: Int) -> Quota? {
         quota(value?.utilization, value?.resetsAt, minutes: minutes)
@@ -140,10 +149,66 @@ func claudeUsage(_ data: Data) throws -> Usage {
                  fable: quota(fable?.percent, fable?.resetsAt, minutes: week) ?? window(scoped, minutes: week))
 }
 
+private struct GeminiReply: Decodable {
+    struct Command: Decodable {
+        struct Payload: Decodable {
+            struct Group: Decodable {
+                struct Bucket: Decodable {
+                    let id: String?
+                    let window: String?
+                    let remainingFraction: Double?
+                    let resetTime: String?
+                }
+                let name: String?
+                let buckets: [Bucket]?
+            }
+            let groups: [Group]?
+        }
+        let data: Payload?
+    }
+    let status: String?
+    let command: Command?
+}
+
+func geminiUsage(_ data: Data) throws -> Usage? {
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    let reply = try decoder.decode(GeminiReply.self, from: data)
+    if let status = reply.status, status != "SUCCESS" { return nil }
+    guard let groups = reply.command?.data?.groups else { return nil }
+    let group = groups.first {
+        $0.name?.localizedCaseInsensitiveContains("gemini") == true ||
+            $0.buckets?.contains { $0.id?.hasPrefix("gemini-") == true } == true
+    } ?? (groups.count == 1 ? groups.first : nil)
+    guard let buckets = group?.buckets else { return nil }
+    func minutes(_ window: String?, fallback: Int) -> Int {
+        guard let window else { return fallback }
+        if window == "weekly" { return 7 * 24 * 60 }
+        if window.hasSuffix("h"), let hours = Int(window.dropLast()), hours > 0 { return hours * 60 }
+        if window.hasSuffix("d"), let days = Int(window.dropLast()), days > 0 { return days * 1440 }
+        if window.hasSuffix("m"), let mins = Int(window.dropLast()), mins > 0 { return mins }
+        return fallback
+    }
+    func quota(_ bucket: GeminiReply.Command.Payload.Group.Bucket?, fallback: Int) -> Quota? {
+        guard let bucket, let remaining = bucket.remainingFraction else { return nil }
+        let used = (1 - min(1, max(0, remaining))) * 100
+        let reset = isoDate(bucket.resetTime).flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+        return Quota(usedPercent: used, windowMinutes: minutes(bucket.window, fallback: fallback), resetsAt: reset)
+    }
+    let isWeekly: (GeminiReply.Command.Payload.Group.Bucket) -> Bool = {
+        $0.window == "weekly" || $0.id?.hasSuffix("-weekly") == true
+    }
+    let fiveHour = buckets.first { $0.window == "5h" || $0.id?.hasSuffix("-5h") == true } ??
+        buckets.first { !isWeekly($0) }
+    let weekly = buckets.first(where: isWeekly)
+    return Usage(primary: quota(fiveHour, fallback: 300), secondary: quota(weekly, fallback: 7 * 24 * 60),
+                 tertiary: nil, fable: nil)
+}
+
 private typealias Message = [String: Any]
 private enum ReaderError: Error { case unavailable, invalidReply, timeout }
 
-// Both CLIs speak newline-delimited JSON. Wait for the matching reply because startup
+// The CLIs speak newline-delimited JSON. Wait for the matching reply because startup
 // events can arrive between replies. Bound the entire exchange, including partial lines.
 private final class CLIConnection {
     let process = Process()
@@ -159,7 +224,7 @@ private final class CLIConnection {
                      "/opt/homebrew/bin", "/usr/local/bin"] +
             (env["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map(String.init)
         let executable = paths.filter { $0.hasPrefix("/") }.map {
-            URL(fileURLWithPath: $0).appendingPathComponent(provider.rawValue)
+            URL(fileURLWithPath: $0).appendingPathComponent(provider.command)
         }.first { files.isExecutableFile(atPath: $0.path) }
         guard let executable else { throw ReaderError.unavailable }
         env["PATH"] = paths.joined(separator: ":")
@@ -254,9 +319,18 @@ private func readClaude() throws -> Usage? {
     return try claudeUsage(JSONSerialization.data(withJSONObject: limits))
 }
 
+private func readGemini() throws -> Usage? {
+    let cli = try CLIConnection(.gemini, arguments: ["usage", "--json"])
+    defer { cli.close() }
+    try? cli.input.fileHandleForWriting.close()
+    let reply = try cli.receive { $0["status"] != nil || $0["command"] != nil }
+    return try geminiUsage(JSONSerialization.data(withJSONObject: reply))
+}
+
 func fetch(_ provider: Provider) -> Usage? {
     switch provider {
     case .codex: return try? readCodex()
     case .claude: return try? readClaude()
+    case .gemini: return try? readGemini()
     }
 }
