@@ -24,7 +24,8 @@ struct UsageReadersCheck {
         precondition(anthropic.fable?.remaining == 68)
         precondition(anthropic.fable?.resetsAt == Date(timeIntervalSince1970: 1_894_104_000))
         let formatted = weeklyReset.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        precondition(anthropic.resetFooter(for: .claude) == "Resets " + formatted)
+        let sixDaysBefore = Date(timeIntervalSince1970: 1_893_499_200)
+        precondition(anthropic.resetFooter(for: .claude, now: sixDaysBefore) == "Resets \(formatted) (in 6 days)")
         let missing = try claudeUsage(Data("{}".utf8))
         precondition(missing.rows.isEmpty && missing.fable == nil)
 
@@ -51,7 +52,7 @@ struct UsageReadersCheck {
         let geminiReset = Date(timeIntervalSince1970: 1_894_190_400)
         precondition(google?.secondary?.resetsAt == geminiReset)
         let geminiFormatted = geminiReset.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-        precondition(google?.resetFooter(for: .gemini) == "Resets " + geminiFormatted)
+        precondition(google?.resetFooter(for: .gemini, now: weeklyReset) == "Resets \(geminiFormatted) (in 2 days)")
 
         let untouched = Data(#"""
         {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
@@ -63,5 +64,24 @@ struct UsageReadersCheck {
         precondition(freshGoogle?.resetFooter(for: .gemini) == "Reset time unavailable")
         let errored = try geminiUsage(Data(#"{"status":"ERROR"}"#.utf8))
         precondition(errored == nil)
+
+        let calendar = Calendar.current
+        func localDate(day: Int, hour: Int, minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2030, month: 12, day: day, hour: hour, minute: minute))!
+        }
+        func footer(resetsAt: Date, now: Date) -> String? {
+            Usage(primary: nil, secondary: Quota(usedPercent: 10, windowMinutes: 10080, resetsAt: resetsAt),
+                  tertiary: nil, fable: nil).resetFooter(for: .codex, now: now)
+        }
+        let nowLate = localDate(day: 3, hour: 22, minute: 30)
+        let sixDays = localDate(day: 9, hour: 8, minute: 14)
+        let tomorrow = localDate(day: 4, hour: 1, minute: 0)
+        let laterToday = localDate(day: 3, hour: 23, minute: 45)
+        let earlierToday = localDate(day: 3, hour: 9, minute: 0)
+        precondition(footer(resetsAt: sixDays, now: nowLate)?.hasSuffix(" (in 6 days)") == true)
+        precondition(footer(resetsAt: tomorrow, now: nowLate)?.hasSuffix(" (in 1 day)") == true)
+        precondition(footer(resetsAt: laterToday, now: nowLate)?.hasSuffix(" (today)") == true)
+        let passedFormatted = earlierToday.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        precondition(footer(resetsAt: earlierToday, now: nowLate) == "Resets " + passedFormatted)
     }
 }

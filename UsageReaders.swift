@@ -47,18 +47,24 @@ struct Usage {
         }
     }
 
-    func resetFooter(for provider: Provider) -> String? {
+    func resetFooter(for provider: Provider, now: Date = Date()) -> String? {
         var windows = rows
         if provider == .claude {
             windows.removeAll { label, quota in quota.windowMinutes == 300 || label == "Session" }
             if let fable { windows.append(("Fable weekly", fable)) }
         }
         guard !windows.isEmpty else { return nil }
-        let weeklyReset = windows.first { $0.0 == "Weekly" }?.1.resetTime
-        guard let time = weeklyReset ?? windows.compactMap({ $0.1.resetTime }).first else {
+        let weekly = windows.first { $0.0 == "Weekly" }?.1.resetsAt
+        guard let date = weekly ?? windows.compactMap({ $0.1.resetsAt }).first else {
             return "Reset time unavailable"
         }
-        return "Resets " + time
+        let time = date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        guard date > now else { return "Resets " + time }
+        let calendar = Calendar.current
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: date)).day ?? 0
+        let when = days <= 0 ? "today" : days == 1 ? "in 1 day" : "in \(days) days"
+        return "Resets \(time) (\(when))"
     }
 }
 
